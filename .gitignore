@@ -1,0 +1,12 @@
+syntax: glob
+
+.DS_Store
+__pycache__
+*.pyc
+*.db3
+*.mcap
+metadata.yaml
+**/.vscode
+build/**
+install/**
+log/**
