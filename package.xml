@@ -1,0 +1,57 @@
+<?xml version="1.0"?>
+<package format="3">
+    <name>igvc_bag_processing</name>
+    <version>0.0.0</version>
+    <description>
+    IGVC Robot Sensor Processing
+    </description>
+    <maintainer email="somebody@todo.com">somebody</maintainer>
+    <license>TODO</license>
+
+    <!-- Build tools -->
+    <buildtool_depend>ament_cmake</buildtool_depend>
+    <buildtool_depend>ament_cmake_auto</buildtool_depend>
+
+    <!-- ROS -->
+    <depend>rclcpp</depend>
+    <depend>rcl_interfaces</depend>
+
+    <!-- Message types -->
+    <depend>geometry_msgs</depend>
+    <depend>nav_msgs</depend>
+    <depend>sensor_msgs</depend>
+    <depend>std_msgs</depend>
+    <depend>visualization_msgs</depend>
+
+    <!-- Coordinate transformations -->
+    <depend>tf2</depend>
+    <depend>tf2_ros</depend>
+    <depend>tf2_geometry_msgs</depend>
+
+    <!-- Mathematical libraries -->
+    <build_depend>eigen</build_depend>
+
+    <!-- Navigation stack -->
+    <exec_depend>nav2_lifecycle_manager</exec_depend>
+    <exec_depend>nav2_costmap_2d</exec_depend>
+
+    <!-- Visualization -->
+    <exec_depend>rviz2</exec_depend>
+    <exec_depend>nav2_rviz_plugins</exec_depend>
+
+    <!-- Launch -->
+    <exec_depend>ros2launch</exec_depend>
+
+    <!-- Open CV and Camera Processing -->
+  <depend>cv_bridge</depend>
+  <depend>image_transport</depend>
+  <depend>image_geometry</depend>
+
+
+
+    <export>
+        <build_type>ament_cmake</build_type>
+    </export>
+</package>
+
+
