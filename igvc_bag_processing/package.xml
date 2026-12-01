@@ -20,6 +20,8 @@
     <depend>geometry_msgs</depend>
     <depend>nav_msgs</depend>
     <depend>sensor_msgs</depend>
+    <depend>std_msgs</depend>
+    <depend>visualization_msgs</depend>
 
     <!-- Coordinate transformations -->
     <depend>tf2</depend>
@@ -40,7 +42,16 @@
     <!-- Launch -->
     <exec_depend>ros2launch</exec_depend>
 
+    <!-- Open CV and Camera Processing -->
+  <depend>cv_bridge</depend>
+  <depend>image_transport</depend>
+  <depend>image_geometry</depend>
+
+
+
     <export>
         <build_type>ament_cmake</build_type>
     </export>
 </package>
+
+
