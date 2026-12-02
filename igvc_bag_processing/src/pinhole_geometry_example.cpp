@@ -2,6 +2,9 @@
 #include "PinholeGeometry.hpp"
 #include <std_msgs/msg/int32_multi_array.hpp>
 #include <visualization_msgs/msg/marker.hpp>
+#include <sensor_msgs/msg/point_cloud.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <sensor_msgs/point_cloud_conversion.hpp>
 
 
 namespace igvc_bag_processing {
@@ -29,7 +32,8 @@ namespace igvc_bag_processing {
         );
 
         pub_markers_ = create_publisher<visualization_msgs::msg::Marker>("/projected_lines", 1);
-
+        // pub_lane_points_ = create_publisher<sensor_msgs::msg::PointCloud>("/lane_points", 1);
+        pub_lane_points2_ = create_publisher<sensor_msgs::msg::PointCloud2>("/lane_points2", 1);
 
 
         timer_ = rclcpp::create_timer(
@@ -51,22 +55,13 @@ namespace igvc_bag_processing {
           RCLCPP_ERROR(this->get_logger(), "Failed to lookup static transforms");
           return;
         }
-
-        // Projecting a point that could come from a LaserScan into the image and finding the pixel it hits
-        tf2::Vector3 example_lidar_point(1.5, 0.0, 0.0);
-        cv::Point output_pixel = pinhole_geometry_->lidar_to_pixel(example_lidar_point);
-        RCLCPP_INFO_STREAM(get_logger(), "Lidar point: " << example_lidar_point.x() << ", " << example_lidar_point.y() << ", " << example_lidar_point.z());
-        RCLCPP_INFO_STREAM(get_logger(), "Corresponding pixel: " << output_pixel.x << ", " << output_pixel.y);
-
-        // Projecting a pixel of interest into the vehicle frame, assuming the detected pixel represents a point on the ground.
-        cv::Point example_pixel_point(400, 300);
-        geometry_msgs::msg::Point32 output_footprint_point = pinhole_geometry_->pixel_to_footprint(example_pixel_point);
-        RCLCPP_INFO_STREAM(get_logger(), "Image pixel: " << example_pixel_point.x << ", " << example_pixel_point.y);
-        RCLCPP_INFO_STREAM(get_logger(), "Corresponding point in footprint frame: " << output_footprint_point.x << ", " << output_footprint_point.y << ", " << output_footprint_point.z << "\n\n\n");
       }
       
       rclcpp::Subscription<std_msgs::msg::Int32MultiArray>::SharedPtr sub_hough_lines_;
       rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr pub_markers_;
+      // rclcpp::Publisher<sensor_msgs::msg::PointCloud>::SharedPtr pub_lane_points_;
+      rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pub_lane_points2_;
+
 
       bool camera_info_received_ = false;
 
@@ -87,6 +82,11 @@ namespace igvc_bag_processing {
         );
             //Publish line list markers, each new set of hough lines received (not individual) will replace the old one's id
         visualization_msgs::msg::Marker marker_;
+        sensor_msgs::msg::PointCloud lane_points_;
+        sensor_msgs::msg::PointCloud2 lane_points2_;
+
+        lane_points_.header.frame_id = "base_footprint";
+        lane_points_.header.stamp = this->now();
 
         marker_.header.frame_id = "base_footprint";
         marker_.id=0;
@@ -101,6 +101,9 @@ namespace igvc_bag_processing {
         marker_.color.a = 1.0;
 
         for (int i = 0; i + 3 < msg->data.size(); i += 4) {
+          //clear lane_points_ and marker_.points
+          lane_points_.points.clear();
+          marker_.points.clear();
 
           // Extract pixel coordinates
           int x1 = msg->data[i];
@@ -134,9 +137,33 @@ namespace igvc_bag_processing {
           // Add both endpoints to the marker
           marker_.points.push_back(p1);
           marker_.points.push_back(p2);
-      }
 
+          //Make a point cloud of points between p1 and p2 to publish for lane points
+          double diffx = (p2.x - p1.x);
+          double diffy = (p2.y - p1.y);
+          double diffz = (p2.z - p1.z);
+          double length = std::sqrt(diffx * diffx + diffy * diffy + diffz * diffz);
+          
+          double line_space = 0.03; //3 cm between points
+          int total_intervals = length/line_space;
+          double diffx_space = diffx/total_intervals;
+          double diffy_space = diffy/total_intervals;
+          double diffz_space = diffz/total_intervals;
+
+          for (int i = 0; i <= total_intervals; i++){
+            geometry_msgs::msg::Point32 point;
+            point.x = p1.x + diffx_space * i;
+            point.y = p1.y + diffy_space * i;
+            point.z = p1.z + diffz_space * i;
+            lane_points_.points.push_back(point);
+          }
+        }
+        sensor_msgs::convertPointCloudToPointCloud2(lane_points_, lane_points2_);
+
+
+        // pub_lane_points_ -> publish(lane_points_);
         pub_markers_->publish(marker_);
+        pub_lane_points2_ -> publish(lane_points2_);
 
       }
 
