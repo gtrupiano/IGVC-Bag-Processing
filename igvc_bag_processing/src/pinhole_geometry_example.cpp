@@ -5,6 +5,8 @@
 #include <sensor_msgs/msg/point_cloud.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/point_cloud_conversion.hpp>
+#include <sensor_msgs/msg/laser_scan.hpp>
+
 
 
 namespace igvc_bag_processing {
@@ -31,9 +33,17 @@ namespace igvc_bag_processing {
           std::bind(&PinholeGeometryExample::recv_hough_lines, this, std::placeholders::_1)
         );
 
+        //Subscribe to LIDAR data
+        sub_lidar_data_ = this->create_subscription<sensor_msgs::msg::LaserScan>(
+          "scan",
+          10,
+          std::bind(&PinholeGeometryExample::recv_lidar_data, this, std::placeholders::_1)
+        );
+
         pub_markers_ = create_publisher<visualization_msgs::msg::Marker>("/projected_lines", 1);
         // pub_lane_points_ = create_publisher<sensor_msgs::msg::PointCloud>("/lane_points", 1);
         pub_lane_points2_ = create_publisher<sensor_msgs::msg::PointCloud2>("/lane_points2", 1);
+        pub_lidar_pixels_ = create_publisher<std_msgs::msg::Int32MultiArray>("/lidar_pixels", 1);
 
 
         timer_ = rclcpp::create_timer(
@@ -61,9 +71,39 @@ namespace igvc_bag_processing {
       rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr pub_markers_;
       // rclcpp::Publisher<sensor_msgs::msg::PointCloud>::SharedPtr pub_lane_points_;
       rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pub_lane_points2_;
+      rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr sub_lidar_data_;
+      rclcpp::Publisher<std_msgs::msg::Int32MultiArray>::SharedPtr pub_lidar_pixels_;
+
 
 
       bool camera_info_received_ = false;
+      std_msgs::msg::Int32MultiArray lidar_pixels_;
+
+
+      void recv_lidar_data(const sensor_msgs::msg::LaserScan::ConstSharedPtr msg){
+        double theta_min = msg->angle_min;// Should be around -2.356194496154785
+        double theta_inc = msg->angle_increment;// Should be around 0.006135923322290182
+        double range_min = msg->range_min;
+        double range_max = msg->range_max;
+        double theta = 0;
+        double x_cart = 0;
+        double y_cart = 0;
+        double z_cart = 0;
+        lidar_pixels_.data.clear();
+
+        for (int i = 0; i < msg->ranges.size(); i++){
+          if (msg->ranges[i]<=range_max && msg->ranges[i]>=range_min){
+            theta = theta_min + i * theta_inc;
+            x_cart = msg->ranges[i]*cos(theta);
+            y_cart = msg->ranges[i]*sin(theta);
+            tf2::Vector3 lidar_point(x_cart,y_cart,z_cart);
+            cv::Point lidar_pixel = pinhole_geometry_->lidar_to_pixel(lidar_point);
+            lidar_pixels_.data.push_back(lidar_pixel.x);
+            lidar_pixels_.data.push_back(lidar_pixel.y);
+          }
+        }
+        pub_lidar_pixels_->publish(lidar_pixels_);
+      }
 
 
     

@@ -29,6 +29,8 @@ class HoughTransformNode(Node):
 
         #publish hough line message
         self.pub_hough_lines_ = self.create_publisher(Int32MultiArray, 'hough_lines', 1)
+        #subscribe to lidar pixels
+        self.sub_lidar_pixels = self.create_subscription(Int32MultiArray, 'lidar_pixels', self.recv_lidar_pixels, 1)
 
 
         cv2.namedWindow('Raw Image', cv2.WINDOW_AUTOSIZE)
@@ -38,6 +40,13 @@ class HoughTransformNode(Node):
         cv2.namedWindow('Dilate Image', cv2.WINDOW_AUTOSIZE)
         cv2.namedWindow('Canny Image', cv2.WINDOW_AUTOSIZE)
         cv2.namedWindow('Lines Image', cv2.WINDOW_AUTOSIZE)
+
+        self.lidar_pixels = []
+
+
+    def recv_lidar_pixels(self, msg):
+        self.lidar_pixels = list(msg.data)
+  
 
     def recv_image(self, msg):
         # Convert raw image from ROS image message into a numpy array
@@ -99,6 +108,11 @@ class HoughTransformNode(Node):
                 hough_lines_msg.data.extend(
                     [int(x1), int(y1), int(x2), int(y2)]
                 )
+        for i in range(0, len(self.lidar_pixels), 2):
+            x = self.lidar_pixels[i]
+            y = self.lidar_pixels[i+1]
+            if 0 <= x < raw_img.shape[1] and 0 <= y < raw_img.shape[0]:
+                cv2.circle(raw_img, (x,y), 1, (255,0,0), thickness = 1)
 
         self.pub_hough_lines_.publish(hough_lines_msg)
 

@@ -44,6 +44,10 @@ namespace igvc_bag_processing {
     }
 
     auto lidar_camera_point = (camera_transform_.inverse() * lidar_transform_) * lidar_point;
+    //adding a filter for points behind the camera
+    if(lidar_camera_point.z() <= 0){
+      return cv::Point(-1,-1);
+    }
     return (cv::Point)pinhole_model_.project3dToPixel(cv::Point3d(lidar_camera_point.x(), lidar_camera_point.y(), lidar_camera_point.z()));
   }
 
