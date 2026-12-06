@@ -35,7 +35,7 @@ namespace igvc_bag_processing {
 
         //Subscribe to LIDAR data
         sub_lidar_data_ = this->create_subscription<sensor_msgs::msg::LaserScan>(
-          "scan",
+          "/scan",
           10,
           std::bind(&PinholeGeometryExample::recv_lidar_data, this, std::placeholders::_1)
         );
@@ -81,6 +81,15 @@ namespace igvc_bag_processing {
 
 
       void recv_lidar_data(const sensor_msgs::msg::LaserScan::ConstSharedPtr msg){
+        if(!pinhole_geometry_->lookup_static_transforms())
+        {
+          return;
+        }
+
+        if(!camera_info_received_)
+        {
+          return;
+        }
         double theta_min = msg->angle_min;// Should be around -2.356194496154785
         double theta_inc = msg->angle_increment;// Should be around 0.006135923322290182
         double range_min = msg->range_min;
@@ -120,7 +129,7 @@ namespace igvc_bag_processing {
           this->get_logger(),
           "Number of detected lines: " << msg->data.size() / 4
         );
-            //Publish line list markers, each new set of hough lines received (not individual) will replace the old one's id
+        // Publish line list markers, each new set of hough lines received (not individual) will replace the old one's id
         visualization_msgs::msg::Marker marker_;
         sensor_msgs::msg::PointCloud lane_points_;
         sensor_msgs::msg::PointCloud2 lane_points2_;

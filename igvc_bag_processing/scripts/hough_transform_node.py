@@ -14,6 +14,11 @@ class HoughTransformNode(Node):
     def __init__(self):
         super().__init__('hough_transform_node')
 
+        self.lidar_roi_above_ = self.declare_parameter('lidar_roi_above', 200).value
+        self.lidar_roi_below_ = self.declare_parameter('lidar_roi_below', 80).value
+        self.lidar_roi_width_ = self.declare_parameter('lidar_roi_width', 25).value
+
+
         self.blue_thres_ = self.declare_parameter('blue_thres', 130).value
         self.erode_size_ = self.declare_parameter('erode_size', 1).value
         self.dilate_size_ = self.declare_parameter('dilate_size', 1).value
@@ -29,11 +34,17 @@ class HoughTransformNode(Node):
 
         #publish hough line message
         self.pub_hough_lines_ = self.create_publisher(Int32MultiArray, 'hough_lines', 1)
-        #subscribe to lidar pixels
+        #subscribe to lidar pixels 
         self.sub_lidar_pixels = self.create_subscription(Int32MultiArray, 'lidar_pixels', self.recv_lidar_pixels, 1)
-
+    
+        # Creating timer object for applying ROI, calculating hough lines, and drawing them
+        self.process_image_timer = self.create_timer(
+            timer_period_sec=0.1, # Determined by looking at the frequency of image topic (around 10hz)
+            callback=self.apply_ROI_and_lines_timer_callback
+        )            
 
         cv2.namedWindow('Raw Image', cv2.WINDOW_AUTOSIZE)
+        cv2.namedWindow('ROI Mask', cv2.WINDOW_AUTOSIZE)
         cv2.namedWindow('Blue Image', cv2.WINDOW_AUTOSIZE)
         cv2.namedWindow('Thres Image', cv2.WINDOW_AUTOSIZE)
         cv2.namedWindow('Erode Image', cv2.WINDOW_AUTOSIZE)
@@ -43,20 +54,78 @@ class HoughTransformNode(Node):
 
         self.lidar_pixels = []
 
+        self.raw_img = None
+
+        self.initial_lidar_data_present = False
+        self.initial_image_data_present = False
+
 
     def recv_lidar_pixels(self, msg):
+        # Needed to tell rest of the system that at least one lidar message has been received
+        if(self.initial_lidar_data_present == False):
+            self.initial_lidar_data_present = True
+        
         self.lidar_pixels = list(msg.data)
   
 
     def recv_image(self, msg):
-        # Convert raw image from ROS image message into a numpy array
-        raw_img = self.bridge_.imgmsg_to_cv2(msg, msg.encoding)
+        # Needed to tell rest of the system that at least one image has been received
+        if(self.initial_image_data_present == False):
+            self.initial_image_data_present = True
 
-        cv2.imshow('Raw Image', raw_img)
+        # Convert raw image from ROS image message into a numpy array
+        self.raw_img = self.bridge_.imgmsg_to_cv2(msg, msg.encoding)
+
+    # 
+    def apply_ROI_and_lines_timer_callback(self):
+        # Needed to make sure timer callback doesn't try to do data processing without data being present
+        if self.initial_lidar_data_present and self.initial_image_data_present:
+            roi_image = self.remove_conflicting_points()
+            self.calculate_and_draw_lines(roi_image)
+
+    # Removes part of the image that has LIDAR points in addition to a tunable area around each point before doing hough algorithm
+    def remove_conflicting_points(self):
+        lidar_mask = np.zeros((self.raw_img.shape[0], self.raw_img.shape[1]), dtype=np.uint8)
+
+        # Looping through each lidar point (x,y)
+        # Needs to be +2 incrementation since lidar_pixels is a 1D array of x and y
+        for i in range(0, len(self.lidar_pixels) - 1, 2):
+            # Getting X and Y points from LIDAR point
+            x = self.lidar_pixels[i]
+            y = self.lidar_pixels[i+1]
+
+            # Setting that point in the lidar mask (based on the raw img, to 0)
+            # 
+            if 0 <=  x < self.raw_img.shape[1] and 0 <= y < self.raw_img.shape[0]:
+                cv2.rectangle(
+                    lidar_mask,
+                    ((x - self.lidar_roi_width_), (y-self.lidar_roi_above_)),
+                    ((x + self.lidar_roi_width_), (y + self.lidar_roi_below_)),
+                    255,
+                    thickness=-1
+                )
+
+        # Inverting it to make it so placse where lidar points were detected are 0 and rest is 1
+        remove_lidar_mask = cv2.bitwise_not(lidar_mask)
+
+        # Combine the original image with the remove lidar mask to have the new raw image without the lidar obstacles
+        removed_objects_image = cv2.bitwise_and(
+            self.raw_img,
+            self.raw_img,
+            mask=remove_lidar_mask
+        )
+
+        cv2.imshow('ROI Mask', removed_objects_image)
+        cv2.waitKey(1)
+
+        return removed_objects_image
+
+    def calculate_and_draw_lines(self, roi_image):
+        cv2.imshow('Raw Image', self.raw_img)
         cv2.waitKey(1)
 
         # Split RGB image into its three separate channels
-        split_images = cv2.split(raw_img)
+        split_images = cv2.split(roi_image)
 
         # Extract the blue channel into its own grayscale image
         blue_image = split_images[0]
@@ -103,7 +172,7 @@ class HoughTransformNode(Node):
         if line_segments is not None:
             for seg in line_segments:
                 x1, y1, x2, y2 = seg[0]
-                cv2.line(raw_img, (x1, y1), (x2, y2), (0, 0, 255))
+                cv2.line(self.raw_img, (x1, y1), (x2, y2), (0, 0, 255))
 
                 hough_lines_msg.data.extend(
                     [int(x1), int(y1), int(x2), int(y2)]
@@ -111,17 +180,23 @@ class HoughTransformNode(Node):
         for i in range(0, len(self.lidar_pixels), 2):
             x = self.lidar_pixels[i]
             y = self.lidar_pixels[i+1]
-            if 0 <= x < raw_img.shape[1] and 0 <= y < raw_img.shape[0]:
-                cv2.circle(raw_img, (x,y), 1, (255,0,0), thickness = 1)
+            if 0 <= x < self.raw_img.shape[1] and 0 <= y < self.raw_img.shape[0]:
+                cv2.circle(self.raw_img, (x,y), 1, (255,0,0), thickness = 1)
 
         self.pub_hough_lines_.publish(hough_lines_msg)
 
-        cv2.imshow('Lines Image', raw_img)
+        cv2.imshow('Lines Image', self.raw_img)
         cv2.waitKey(1)
 
     def param_update(self, parameters):
         for p in parameters:
-            if p.name == 'blue_thres':
+            if p.name == "lidar_roi_above":
+                self.lidar_roi_above_ = p.value
+            elif p.name == "lidar_roi_below":
+                self.lidar_roi_below_ = p.value
+            elif p.name == "lidar_roi_width":
+                self.lidar_roi_width_ = p.value
+            elif p.name == 'blue_thres':
                 self.blue_thres_ = p.value
             elif p.name == 'erode_size':
                 self.erode_size_ = p.value

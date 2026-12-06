@@ -8,3 +8,6 @@
     hough_threshold: 10
     hough_min_length: 150
     hough_max_gap: 50
+    lidar_roi_above: 80
+    lidar_roi_below: 200
+    lidar_roi_below: 25
