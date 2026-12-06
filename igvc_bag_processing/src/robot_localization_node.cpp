@@ -31,7 +31,7 @@ namespace robot_localization
         public:
             RobotLocalization() : rclcpp::Node("robot_localization_node")
             {
-                // 
+                // Delcare and initialize ROS parameters
                 setupParameters();
 
                 // Calculate reference ECEF position and ECEF to ENU rotation matrix 
@@ -93,30 +93,34 @@ namespace robot_localization
 
             // Kalman Filter Parameters
 
+            // Used to track whether the deadreckoning approach is wanted or Kalman filter approach
+            bool useKalmanFilter_;
+
             // Process Parameters (Q: process noise covariance)
-            double positionProcess_;
-            double headingProcess_;
-            double linearSpeedProcess_;
-            double angularSpeedProcess_;
+            double positionProcessNoiseStdDev_;
+            double headingProcessNoiseStdDev_;
+            double linearSpeedProcessNoiseStdDev_;
+            double angularSpeedProcessNoiseStdDev_;
 
             // Measurement Parameters (R: Sensor measurement noise covariance)
-            double gpsMeasurement_;
-            double linearSpeedMeasurement_;
-            double angularSpeedMeasurement_;
+            double gpsMeasurementNoiseStdDev_;
+            double linearSpeedMeasurementNoiseStdDev_;
+            double angularSpeedMeasurementNoiseStdDev_;
 
             /************************************
 			* Object Declarations
             ************************************/
 
-            // 
+            // Declaration of TF broadcaster object (handles publishing world to base coordinate frame transformations)
             std::shared_ptr<tf2_ros::TransformBroadcaster> worldToBaseTfBroadcaster_;
 
-            // 
+            // Declaration of Odometry publisher object
             rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pubOdom_;
     
-            // Declaration of twist message subscription object declaration
+            // Declaration of twist message subscription object
             rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr subCmdVel_;
 
+            // Declaration of GPS message subscription object
             rclcpp::Subscription<sensor_msgs::msg::NavSatFix>::SharedPtr subGeoPosition_;
 
             // Declaration of parameter callback object
@@ -131,16 +135,18 @@ namespace robot_localization
             Eigen::Vector3d ecefRefPosition_;
             Eigen::Matrix3d ecefToEnuRotMatrix_;
 
-            // 
+            // Timestamp of the previous Command Velocity message (Twist)
             rclcpp::Time lastCmdVelMsgTime_;
 
-            // 
-            StateVector stateVector_; // X
-            StateMatrix stateCovariance_; // P
+            // Kalman filter state estimate and state error covariance
+            StateVector stateEstimate_; // X^
+            StateMatrix stateErrorCovariance_; // P
+
+            // Process noise covariance matrix representing uncertainty in the state model
             StateMatrix processNoiseCovariance_; // Q
 
-            
-            rclcpp::Time estimateStateTime_;
+            // Timestamp relating to the latest Kalman filter state estimate
+            rclcpp::Time stateEstimateTime_;
 
 
             /****************************************************************
@@ -199,16 +205,17 @@ namespace robot_localization
                 // Kalman Filter Parameters
                 
                 // Model Parameters (Q: process noise)
-                positionProcess_ = declare_parameter<double>("q_pos", 0.1);
-                headingProcess_ = declare_parameter<double>("q_heading", 0.1);
-                linearSpeedProcess_ = declare_parameter<double>("q_speed", 0.1);
-                angularSpeedProcess_ = declare_parameter<double>("q_yaw_rate", 0.1);
+                positionProcessNoiseStdDev_ = declare_parameter<double>("q_pos", 0.1);
+                headingProcessNoiseStdDev_ = declare_parameter<double>("q_heading", 0.1);
+                linearSpeedProcessNoiseStdDev_ = declare_parameter<double>("q_speed", 0.1);
+                angularSpeedProcessNoiseStdDev_ = declare_parameter<double>("q_yaw_rate", 0.1);
                 
                 // Measurement Parameters (R: Sensor measurement noise)
-                gpsMeasurement_ = declare_parameter<double>("r_gnss", 1.0);
-                linearSpeedMeasurement_ = declare_parameter<double>("r_speed", 0.01);
-                angularSpeedMeasurement_ = declare_parameter<double>("r_yaw_rate", 0.01);
+                gpsMeasurementNoiseStdDev_ = declare_parameter<double>("r_gnss", 1.0);
+                linearSpeedMeasurementNoiseStdDev_ = declare_parameter<double>("r_speed", 0.01);
+                angularSpeedMeasurementNoiseStdDev_ = declare_parameter<double>("r_yaw_rate", 0.01);
 
+                useKalmanFilter_ = declare_parameter<bool>("use_kalman_filter", true);
 
                 // Creating parameter callback object
                 parameterCallback_ = add_on_set_parameters_callback(
@@ -224,11 +231,11 @@ namespace robot_localization
             {
                 // Use Kalman filter parameters to initialize process (Q) state matrix
                 processNoiseCovariance_.setZero();
-                processNoiseCovariance_(POS_X, POS_X) = positionProcess_ * positionProcess_;
-                processNoiseCovariance_(POS_Y, POS_Y) = positionProcess_ * positionProcess_;
-                processNoiseCovariance_(HEADING, HEADING) = headingProcess_ * headingProcess_;
-                processNoiseCovariance_(SPEED, SPEED) = linearSpeedProcess_ * linearSpeedProcess_;
-                processNoiseCovariance_(YAW_RATE, YAW_RATE) = angularSpeedProcess_ * angularSpeedProcess_;
+                processNoiseCovariance_(POS_X, POS_X) = positionProcessNoiseStdDev_ * positionProcessNoiseStdDev_;
+                processNoiseCovariance_(POS_Y, POS_Y) = positionProcessNoiseStdDev_ * positionProcessNoiseStdDev_;
+                processNoiseCovariance_(HEADING, HEADING) = headingProcessNoiseStdDev_ * headingProcessNoiseStdDev_;
+                processNoiseCovariance_(SPEED, SPEED) = linearSpeedProcessNoiseStdDev_ * linearSpeedProcessNoiseStdDev_;
+                processNoiseCovariance_(YAW_RATE, YAW_RATE) = angularSpeedProcessNoiseStdDev_ * angularSpeedProcessNoiseStdDev_;
             }
     
             
@@ -259,9 +266,41 @@ namespace robot_localization
                 robotPosY_ += timeSinceLastMsg * (msg->twist.linear.x * sin(robotHeadingAngle_));
                 robotHeadingAngle_ += timeSinceLastMsg * msg->twist.angular.z;
 
+                
+                // Update the Kalman filter using the latest wheel encoder measurements
+                updateFilterWithCmdVel(msg->header.stamp, msg->twist);
+
+
+                // Values for estimated robot localization parameter (will change whether using deadreckoning or Kalman filter)
+                double estimatedPosX = 0.0; 
+                double estimatedPosY = 0.0;
+                double estimatedHeading = 0.0;
+
+                // Change how position is estimated (using deadreckoning or Kalman filter)
+                if(useKalmanFilter_)
+                {
+                    // Verify the Kalman filter has been initialized before accessing the state estimate
+                    if(stateEstimateTime_.get_clock_type() != currentCmdVelMsgTime.get_clock_type())
+                    {
+                        return;
+                    }
+
+                    // Uses state vector for estimated position and heading
+                    estimatedPosX = stateEstimate_(POS_X);
+                    estimatedPosY = stateEstimate_(POS_Y);
+                    estimatedHeading = stateEstimate_(HEADING);
+                }
+                else
+                {
+                    // Uses deadreckoning for estimated position and heading
+                    estimatedPosX = robotPosX_;
+                    estimatedPosY = robotPosY_;
+                    estimatedHeading = robotHeadingAngle_;
+                }
+
                 // Convert rotation estimation into quaternion (this is needed to be properly publish the transform)
                 tf2::Quaternion robotRotationQuat;
-                robotRotationQuat.setRPY(0,0,robotHeadingAngle_);
+                robotRotationQuat.setRPY(0,0,estimatedHeading);
 
 
                 // Create a transform stamped message to send using the broadcaster using the estimated position and orientation from the Forward Euler Integration step
@@ -273,8 +312,8 @@ namespace robot_localization
                 worldToBaseTransformMsg.child_frame_id = childFrame_;
                 
                 // Populate the transform message with the robot x,y position
-                worldToBaseTransformMsg.transform.translation.x = robotPosX_;
-                worldToBaseTransformMsg.transform.translation.y = robotPosY_;
+                worldToBaseTransformMsg.transform.translation.x = estimatedPosX;
+                worldToBaseTransformMsg.transform.translation.y = estimatedPosY;
 
                 // Populate the transform message with the robot rotation (quaternion which was converted previously)
                 worldToBaseTransformMsg.transform.rotation.w = robotRotationQuat.w();
@@ -295,79 +334,75 @@ namespace robot_localization
                 odomMsg.child_frame_id = childFrame_;
                 
                 // Populate the odometry message with the robot x,y position
-                odomMsg.pose.pose.position.x = robotPosX_;
-                odomMsg.pose.pose.position.y = robotPosY_;
+                odomMsg.pose.pose.position.x = estimatedPosX;
+                odomMsg.pose.pose.position.y = estimatedPosY;
 
                 // Populate the transform message with the robot rotation (using the transform message created previously)
                 odomMsg.pose.pose.orientation =  worldToBaseTransformMsg.transform.rotation;
 
                 // Publish odometry message
                 pubOdom_->publish(odomMsg);
-
-                // 
-                updateCmdVelFilter(msg->header.stamp, msg->twist);
             }
 
-            // 
-            void updateCmdVelFilter(const rclcpp::Time& msgStamp, const geometry_msgs::msg::Twist& twist)
+            void updateFilterWithCmdVel(const rclcpp::Time& msgStamp, const geometry_msgs::msg::Twist& twist)
             {
-                // 
-                if(estimateStateTime_.get_clock_type() != msgStamp.get_clock_type())
+                // Determine whether the first Command Velocity message has been received so proper initialization of Kalman states can be set before adjusting output
+                if(stateEstimateTime_.get_clock_type() != msgStamp.get_clock_type())
                 {
                     return;
                 }
 
 
                 // Compute the amount of time to advance state prediction
-                double stateTime = (msgStamp - estimateStateTime_).seconds();
-                estimateStateTime_ = msgStamp;
+                double deltaTime = (msgStamp - stateEstimateTime_).seconds();
+                stateEstimateTime_ = msgStamp;
 
 
-                // 
-                StateMatrix twistStateJacobian = calculateStateJacobian(stateVector_, stateTime);
-                StateVector twistPredictedStateVector = predictStateVector(stateVector_, stateTime);
-                StateMatrix twistPredictedCovariance = predictStateCovariance(twistStateJacobian, processNoiseCovariance_, stateCovariance_);
+                // Calculate the state Jacobian and predict the next state and error covariance
+                StateMatrix cmdVelStateJacobian = calculateStateJacobian(stateEstimate_, deltaTime); // A
+                StateVector cmdVelPredictedState = predictStateVector(stateEstimate_, deltaTime); // X^predicted
+                StateMatrix cmdVelPredictedStateCovariance = predictStateCovariance(cmdVelStateJacobian, processNoiseCovariance_, stateErrorCovariance_); // P
 
-                // 
-                Eigen::Matrix<double, 2, 5> C;
-                C.row(0) << 0, 0, 0, 1, 0;
-                C.row(1) << 0, 0, 0, 0, 1;
+                // Create the wheel encoder measurement Jacobian
+                Eigen::Matrix<double, 2, 5> cmdVelMeasurementJacobian; // C
+                cmdVelMeasurementJacobian.row(0) << 0, 0, 0, 1, 0;
+                cmdVelMeasurementJacobian.row(1) << 0, 0, 0, 0, 1;
 
                 // Use C and predicted state to compute expected measurement
-                Eigen::Matrix<double, 2, 1> expectedTwistMeasurement;
-                expectedTwistMeasurement << twistPredictedStateVector(SPEED), twistPredictedStateVector(YAW_RATE);
+                Eigen::Matrix<double, 2, 1> expectedCmdVelMeasurement; // Y^
+                expectedCmdVelMeasurement << cmdVelPredictedState(SPEED), cmdVelPredictedState(YAW_RATE);
             
                 // Put measurements in an Eigen object
-                Eigen::Matrix<double, 2, 1> actualGpsMeasurement;
-                actualGpsMeasurement << twist.linear.x, twist.angular.z;
+                Eigen::Matrix<double, 2, 1> actualCmdVelMeasurement; // Y
+                actualCmdVelMeasurement << twist.linear.x, twist.angular.z;
 
                 // Construct measurement covariance matrix
-                Eigen::Matrix<double, 2, 2> R;
-                R.row(0) << linearSpeedMeasurement_ * linearSpeedMeasurement_ , 0;
-                R.row(1) << 0, angularSpeedMeasurement_ * angularSpeedMeasurement_;
+                Eigen::Matrix<double, 2, 2> cmdVelMeasurementNoiseCovariance; // R
+                cmdVelMeasurementNoiseCovariance.row(0) << linearSpeedMeasurementNoiseStdDev_ * linearSpeedMeasurementNoiseStdDev_ , 0;
+                cmdVelMeasurementNoiseCovariance.row(1) << 0, angularSpeedMeasurementNoiseStdDev_ * angularSpeedMeasurementNoiseStdDev_;
 
                 // Compute Kalman gain
-                Eigen::Matrix<double, 2, 2> S;
-                Eigen::Matrix<double, 5, 2> K;
+                Eigen::Matrix<double, 2, 2> cmdVelResidualCovariance; // S
+                Eigen::Matrix<double, 5, 2> cmdVelKalmanGain; // K
 
-                S = C * twistPredictedCovariance * C.transpose() + R;
-                K = twistPredictedCovariance * C.transpose() * S.inverse();
+                cmdVelResidualCovariance = cmdVelMeasurementJacobian * cmdVelPredictedStateCovariance * cmdVelMeasurementJacobian.transpose() + cmdVelMeasurementNoiseCovariance;
+                cmdVelKalmanGain = cmdVelPredictedStateCovariance * cmdVelMeasurementJacobian.transpose() * cmdVelResidualCovariance.inverse();
 
                 // Update filter estimate based on difference between actual and expected measurements
-                stateVector_ = twistPredictedStateVector + K * (actualGpsMeasurement - expectedTwistMeasurement);
+                stateEstimate_ = cmdVelPredictedState + cmdVelKalmanGain * (actualCmdVelMeasurement - expectedCmdVelMeasurement);
 
                 // Wrap heading estimate between -pi and +pi
-                if(stateVector_(HEADING) > M_PI)
+                if(stateEstimate_(HEADING) > M_PI)
                 {
-                    stateVector_(HEADING) -= 2 * M_PI;
+                    stateEstimate_(HEADING) -= 2 * M_PI;
                 } 
-                else if(stateVector_(HEADING) < -M_PI)
+                else if(stateEstimate_(HEADING) < -M_PI)
                 {
-                    stateVector_(HEADING) += 2 * M_PI;
+                    stateEstimate_(HEADING) += 2 * M_PI;
                 }
 
                 // Update estimate error covariance using Kalman gain matrix
-                stateCovariance_ = (StateMatrix::Identity() - K * C) * twistPredictedCovariance;
+                stateErrorCovariance_ = (StateMatrix::Identity() - cmdVelKalmanGain * cmdVelMeasurementJacobian) * cmdVelPredictedStateCovariance;
             }
 
             // Subscription callback to obtain current position in geodetic coordinates and update Kalman filter
@@ -375,7 +410,7 @@ namespace robot_localization
             {
                 double altitude;
 
-                // 
+                // Determine whether the received altitude values is real. If it is then use it else use the reference altitude
                 if(!std::isfinite(msg->altitude))
                 {
                     altitude = refAlt_;
@@ -390,107 +425,118 @@ namespace robot_localization
 
                 // Transform ECEF coordinates to ENU coordinates using rotation matrix with respect to reference point in ECEF coordinates
                 Eigen::Vector3d enuCurrPosition = ecefToEnuRotMatrix_ * (ecefCurrPosition - ecefRefPosition_);
-            
-                updateGpsFilter(msg->header.stamp, enuCurrPosition);
+                
+                // Update the Kalman filter using the latest GPS measurements
+                updateFilterWithGps(msg->header.stamp, enuCurrPosition);
 
-                // NOTE: Not sure if this should be kept or not
+                // NOTE: Not sure if this should be kept or not (TODO)
 
-                // Update TF transform with new ENU position
-                geometry_msgs::msg::TransformStamped enuTransformMsg;
-                enuTransformMsg.header.stamp = msg->header.stamp;
-                enuTransformMsg.header.frame_id = "world";
-                enuTransformMsg.child_frame_id = "gnss";
-                enuTransformMsg.transform.rotation.w = 1.0;
-                enuTransformMsg.transform.translation.x = enuCurrPosition.x();
-                enuTransformMsg.transform.translation.y = enuCurrPosition.y();
-                enuTransformMsg.transform.translation.z = 0;
+                // // Update TF transform with new ENU position
+                // geometry_msgs::msg::TransformStamped enuTransformMsg;
+                // enuTransformMsg.header.stamp = msg->header.stamp;
+                // enuTransformMsg.header.frame_id = "world";
+                // enuTransformMsg.child_frame_id = "gnss";
+                // enuTransformMsg.transform.rotation.w = 1.0;
+                // enuTransformMsg.transform.translation.x = enuCurrPosition.x();
+                // enuTransformMsg.transform.translation.y = enuCurrPosition.y();
+                // enuTransformMsg.transform.translation.z = 0;
 
-                worldToBaseTfBroadcaster_->sendTransform(enuTransformMsg);
+                // worldToBaseTfBroadcaster_->sendTransform(enuTransformMsg);
             }
 
-            // 
-            void updateGpsFilter(const rclcpp::Time& msgStamp, const Eigen::Vector3d& enuPosition)
+            void updateFilterWithGps(const rclcpp::Time& msgStamp, const Eigen::Vector3d& enuPosition)
             {
-                if(estimateStateTime_.get_clock_type() != msgStamp.get_clock_type())
+                // Determine whether the first GPS message has been received so proper initialization of Kalman states can be set before adjusting output
+                if(stateEstimateTime_.get_clock_type() != msgStamp.get_clock_type())
                 {
-                    stateVector_ = {enuPosition.x(), enuPosition.y(), 0, 0, 0};
+                    // Update state vector with base ENU position since this is the first GPS message received
+                    stateEstimate_ = 
+                    {
+                        enuPosition.x(), 
+                        enuPosition.y(), 
+                        robotHeadingAngle_, 
+                        0, 
+                        0
+                    };
 
-                    stateCovariance_ = StateMatrix::Identity();
+                    // Start with a identity covariance state matrix since it is uninitialized
+                    stateErrorCovariance_ = StateMatrix::Identity();
 
-                    estimateStateTime_ = msgStamp;
+                    // Updates the uninitialized state time to the current time
+                    stateEstimateTime_ = msgStamp;
                     
                     return;
                 }
 
 
                 // Compute the amount of time to advance state prediction
-                double stateTime = (msgStamp - estimateStateTime_).seconds();
-                estimateStateTime_ = msgStamp;
+                double deltaTime = (msgStamp - stateEstimateTime_).seconds();
+                stateEstimateTime_ = msgStamp;
 
 
-                // 
-                StateMatrix gpsStateJacobian = calculateStateJacobian(stateVector_, stateTime);
-                StateVector gpsPredictedStateVector = predictStateVector(stateVector_, stateTime);
-                StateMatrix gpsPredictedCovariance = predictStateCovariance(gpsStateJacobian, processNoiseCovariance_, stateCovariance_);
+                // Calculate the state Jacobian and predict the next state and error covariance
+                StateMatrix gpsStateJacobian = calculateStateJacobian(stateEstimate_, deltaTime);
+                StateVector gpsPredictedState = predictStateVector(stateEstimate_, deltaTime);
+                StateMatrix gpsPredictedStateCovariance = predictStateCovariance(gpsStateJacobian, processNoiseCovariance_, stateErrorCovariance_);
 
-                // 
-                Eigen::Matrix<double, 2, 5> C;
-                C.row(0) << 1, 0, 0, 0, 0;
-                C.row(1) << 0, 1, 0, 0, 0;
+                // Create the GPS measurement Jacobian
+                Eigen::Matrix<double, 2, 5> gpsMeasurementJacobian; // C
+                gpsMeasurementJacobian.row(0) << 1, 0, 0, 0, 0;
+                gpsMeasurementJacobian.row(1) << 0, 1, 0, 0, 0;
 
                 // Use C and predicted state to compute expected measurement
-                Eigen::Matrix<double, 2, 1> expectedGpsMeasurement;
-                expectedGpsMeasurement << gpsPredictedStateVector(POS_X), gpsPredictedStateVector(POS_Y);
+                Eigen::Matrix<double, 2, 1> expectedGpsMeasurement; // Y^
+                expectedGpsMeasurement << gpsPredictedState(POS_X), gpsPredictedState(POS_Y);
             
                 // Put measurements in an Eigen object
-                Eigen::Matrix<double, 2, 1> actualGpsMeasurement;
+                Eigen::Matrix<double, 2, 1> actualGpsMeasurement; // y
                 actualGpsMeasurement << enuPosition.x(), enuPosition.y();
 
-                // Construct measurement covariance matrix
-                Eigen::Matrix<double, 2, 2> R;
-                R.row(0) << gpsMeasurement_ * gpsMeasurement_ , 0;
-                R.row(1) << 0, gpsMeasurement_ * gpsMeasurement_;
+                // Create measurement covariance matrix
+                Eigen::Matrix<double, 2, 2> gpsMeasurementNoiseCovariance; // R
+                gpsMeasurementNoiseCovariance.row(0) << gpsMeasurementNoiseStdDev_ * gpsMeasurementNoiseStdDev_ , 0;
+                gpsMeasurementNoiseCovariance.row(1) << 0, gpsMeasurementNoiseStdDev_ * gpsMeasurementNoiseStdDev_;
 
                 // Compute Kalman gain
-                Eigen::Matrix<double, 2, 2> S;
-                Eigen::Matrix<double, 5, 2> K;
+                Eigen::Matrix<double, 2, 2> gpsResidualCovariance; // S
+                Eigen::Matrix<double, 5, 2> gpsKalmanGain; // K
 
-                S = C * gpsPredictedCovariance * C.transpose() + R;
-                K = gpsPredictedCovariance * C.transpose() * S.inverse();
+                gpsResidualCovariance = gpsMeasurementJacobian * gpsPredictedStateCovariance * gpsMeasurementJacobian.transpose() + gpsMeasurementNoiseCovariance;
+                gpsKalmanGain = gpsPredictedStateCovariance * gpsMeasurementJacobian.transpose() * gpsResidualCovariance.inverse();
 
                 // Update filter estimate based on difference between actual and expected measurements
-                stateVector_ = gpsPredictedStateVector + K * (actualGpsMeasurement - expectedGpsMeasurement);
+                stateEstimate_ = gpsPredictedState + gpsKalmanGain * (actualGpsMeasurement - expectedGpsMeasurement);
 
                 // Wrap heading estimate between -pi and +pi
-                if(stateVector_(HEADING) > M_PI)
+                if(stateEstimate_(HEADING) > M_PI)
                 {
-                    stateVector_(HEADING) -= 2 * M_PI;
+                    stateEstimate_(HEADING) -= 2 * M_PI;
                 } 
-                else if(stateVector_(HEADING) < -M_PI)
+                else if(stateEstimate_(HEADING) < -M_PI)
                 {
-                    stateVector_(HEADING) += 2 * M_PI;
+                    stateEstimate_(HEADING) += 2 * M_PI;
                 }
 
                 // Update estimate error covariance using Kalman gain matrix
-                stateCovariance_ = (StateMatrix::Identity() - K * C) * gpsPredictedCovariance;
+                stateErrorCovariance_ = (StateMatrix::Identity() - gpsKalmanGain * gpsMeasurementJacobian) * gpsPredictedStateCovariance;
             }
 
             // Partial derivative of state space equations with respect to each state (each row is a different state space equation and each column is a different partial derivative of that equation)
             StateMatrix calculateStateJacobian(const StateVector &currentState, double timeInterval)
             {
-                StateMatrix newStateMatrix;
+                StateMatrix stateJacobian;
 
                 // Lecture 22 slide 5
-                newStateMatrix.row(POS_X) << 1, 0, (-timeInterval * currentState(SPEED) * sin(currentState(HEADING))), timeInterval * cos(currentState(HEADING)), 0;
-                newStateMatrix.row(POS_Y) <<  0, 1,  (timeInterval * currentState(SPEED) * cos(currentState(HEADING))), timeInterval * sin(currentState(HEADING)), 0;
-                newStateMatrix.row(HEADING) << 0, 0, 1, 0, timeInterval;
-                newStateMatrix.row(SPEED) << 0, 0, 0, 1, 0;
-                newStateMatrix.row(YAW_RATE) << 0, 0, 0, 0, 1;
+                stateJacobian.row(POS_X) << 1, 0, (-timeInterval * currentState(SPEED) * sin(currentState(HEADING))), timeInterval * cos(currentState(HEADING)), 0;
+                stateJacobian.row(POS_Y) <<  0, 1,  (timeInterval * currentState(SPEED) * cos(currentState(HEADING))), timeInterval * sin(currentState(HEADING)), 0;
+                stateJacobian.row(HEADING) << 0, 0, 1, 0, timeInterval;
+                stateJacobian.row(SPEED) << 0, 0, 0, 1, 0;
+                stateJacobian.row(YAW_RATE) << 0, 0, 0, 0, 1;
 
-                return newStateMatrix;
+                return stateJacobian;
             }
 
-            // 
+            // This uses the same calculations as the deadreckoning approach but this is only a portion of the Kalman filter
             StateVector predictStateVector(const StateVector &currentState, double timeInterval)
             {
                 StateVector newState;
@@ -505,14 +551,13 @@ namespace robot_localization
                 return newState;
             }
 
-            // 
-            StateMatrix predictStateCovariance(const StateMatrix& currentStateMatrix, const StateMatrix& processNoiseCovariance, const StateMatrix& currentStateCovariance)
+            StateMatrix predictStateCovariance(const StateMatrix& stateJacobian, const StateMatrix& processNoiseCovariance, const StateMatrix& stateErrorCovariance)
             {
-                StateMatrix newCovariance;
+                StateMatrix predictedStateCovariance;
 
-                newCovariance =  (currentStateMatrix * currentStateCovariance * currentStateMatrix.transpose()) + processNoiseCovariance;
+                predictedStateCovariance =  (stateJacobian * stateErrorCovariance * stateJacobian.transpose()) + processNoiseCovariance;
                 
-                return newCovariance;
+                return predictedStateCovariance;
             }
 
             // Callback function for when a parameter is updated
@@ -522,30 +567,45 @@ namespace robot_localization
                 {
                     if(p.get_name() == "q_pos")
                     {
-                        positionProcess_ = p.as_double();
+                        positionProcessNoiseStdDev_ = p.as_double();
                     }
                     else if(p.get_name() == "q_heading") 
                     {
-                        headingProcess_ = p.as_double();
+                        headingProcessNoiseStdDev_ = p.as_double();
                     } 
                     else if(p.get_name() == "q_speed") {
-                        linearSpeedProcess_ = p.as_double();
+                        linearSpeedProcessNoiseStdDev_ = p.as_double();
                     } 
                     else if(p.get_name() == "q_yaw_rate") {
-                        angularSpeedProcess_= p.as_double();
+                        angularSpeedProcessNoiseStdDev_= p.as_double();
                     } 
                     else if(p.get_name() == "r_gnss") {
-                        gpsMeasurement_ = p.as_double();
+                        gpsMeasurementNoiseStdDev_ = p.as_double();
                     } 
                     else if(p.get_name() == "r_speed") {
-                        linearSpeedMeasurement_ = p.as_double();
+                        linearSpeedMeasurementNoiseStdDev_ = p.as_double();
                     } 
                     else if(p.get_name() == "r_yaw_rate") 
                     {
-                        angularSpeedMeasurement_= p.as_double();
+                        angularSpeedMeasurementNoiseStdDev_= p.as_double();
+                    }
+                    else if(p.get_name() == "use_kalman_filter")
+                    {
+                        useKalmanFilter_ = p.as_bool();
+                    }
+                    else
+                    {
+                        RCLCPP_INFO_STREAM(
+                            this->get_logger(),
+                            "Parameter Name Not Detected: " << p.get_name()
+                        );
                     }
                 }
+
+                // Recalculate the process noise covariance using the updated parameters
+                updateProcessNoiseCovariance();
               
+                // Indicate that the parameter update was successful
                 rcl_interfaces::msg::SetParametersResult result;
                 result.successful = true;
                 return result;
