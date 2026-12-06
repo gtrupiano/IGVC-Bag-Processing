@@ -12,6 +12,14 @@
         <param name="use_sim_time" value="true" />
     </node>
 
+    <!-- Manage costmap lifecycle states -->
+    <node pkg="nav2_lifecycle_manager" exec="lifecycle_manager" name="lifecycle_manager_navigation" output="screen">
+        <param name="use_sim_time" value="true"/>
+        <param name="autostart" value="true"/>
+        <param name="node_names" value="[/local_costmap/local_costmap]"/>
+        <param name="bond_timeout" value="0.0"/>
+    </node>
+
     <!-- Hough Transform Node -->
     <node pkg="igvc_bag_processing" exec="hough_transform_node.py" name="hough_transform_node" output="screen">
         <param from="$(find-pkg-share igvc_bag_processing)/config/hough_transform_params.yaml" />
