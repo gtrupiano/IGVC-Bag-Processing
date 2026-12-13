@@ -14,8 +14,8 @@ class HoughTransformNode(Node):
     def __init__(self):
         super().__init__('hough_transform_node')
 
-        self.lidar_roi_above_ = self.declare_parameter('lidar_roi_above', 200).value
-        self.lidar_roi_below_ = self.declare_parameter('lidar_roi_below', 80).value
+        self.lidar_roi_above_ = self.declare_parameter('lidar_roi_above', 80).value
+        self.lidar_roi_below_ = self.declare_parameter('lidar_roi_below', 200).value
         self.lidar_roi_width_ = self.declare_parameter('lidar_roi_width', 25).value
 
 
@@ -99,7 +99,7 @@ class HoughTransformNode(Node):
             if 0 <=  x < self.raw_img.shape[1] and 0 <= y < self.raw_img.shape[0]:
                 cv2.rectangle(
                     lidar_mask,
-                    ((x - self.lidar_roi_width_), (y-self.lidar_roi_above_)),
+                    ((x - self.lidar_roi_width_), (y - self.lidar_roi_above_)),
                     ((x + self.lidar_roi_width_), (y + self.lidar_roi_below_)),
                     255,
                     thickness=-1
@@ -156,6 +156,7 @@ class HoughTransformNode(Node):
         # Apply Canny edge detection to reduce the number of points passed to Hough Transform
         canny_img = cv2.Canny(dilate_img, 1, 2)
         cv2.imshow('Canny Image', canny_img)
+        cv2.waitKey(1)
 
         # Run Probabilistic Hough Transform algorithm to detect line segments
         line_segments = cv2.HoughLinesP(image=canny_img,
