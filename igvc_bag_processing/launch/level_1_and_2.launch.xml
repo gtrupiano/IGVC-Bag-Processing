@@ -27,7 +27,7 @@
     </node>
 
     <!-- Pinhole Geometry -->
-    <node pkg="igvc_bag_processing" exec="pinhole_geometry_example" name="pinhole_geometry_example" output="screen">
+    <node pkg="igvc_bag_processing" exec="pinhole_geometry_node" name="pinhole_geometry_node" output="screen">
         <param name="use_sim_time" value="true" />
     </node>
 

@@ -7,14 +7,12 @@
 #include <sensor_msgs/point_cloud_conversion.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
 
-
-
 namespace igvc_bag_processing {
 
-  class PinholeGeometryExample : public rclcpp::Node {
+  class PinholeGeometryNode : public rclcpp::Node {
     public:
-      PinholeGeometryExample()
-      : rclcpp::Node("pinhole_geometry_example")
+      PinholeGeometryNode()
+      : rclcpp::Node("pinhole_geometry_node")
       {
         vehicle_frame_ = this->declare_parameter<std::string>("vehicle_frame", "base_footprint");
         camera_frame_ = this->declare_parameter<std::string>("camera_frame_", "stereo_left");
@@ -23,21 +21,21 @@ namespace igvc_bag_processing {
         sub_camera_info_ = this->create_subscription<sensor_msgs::msg::CameraInfo>(
           "camera_info",
           10,
-          std::bind(&PinholeGeometryExample::recv_camera_info, this, std::placeholders::_1)
+          std::bind(&PinholeGeometryNode::recv_camera_info, this, std::placeholders::_1)
         );
 
         //Subscribe to hough_transform_node
         sub_hough_lines_ = this->create_subscription<std_msgs::msg::Int32MultiArray>(
           "hough_lines",
           10,
-          std::bind(&PinholeGeometryExample::recv_hough_lines, this, std::placeholders::_1)
+          std::bind(&PinholeGeometryNode::recv_hough_lines, this, std::placeholders::_1)
         );
 
         //Subscribe to LIDAR data
         sub_lidar_data_ = this->create_subscription<sensor_msgs::msg::LaserScan>(
           "/scan",
           10,
-          std::bind(&PinholeGeometryExample::recv_lidar_data, this, std::placeholders::_1)
+          std::bind(&PinholeGeometryNode::recv_lidar_data, this, std::placeholders::_1)
         );
 
         pub_markers_ = create_publisher<visualization_msgs::msg::Marker>("/projected_lines", 1);
@@ -50,7 +48,7 @@ namespace igvc_bag_processing {
           this,
           this->get_clock(),
           std::chrono::milliseconds(500),
-          std::bind(&PinholeGeometryExample::timerCallback, this)
+          std::bind(&PinholeGeometryNode::timerCallback, this)
         );
       }
 
@@ -143,7 +141,7 @@ namespace igvc_bag_processing {
         marker_.type = visualization_msgs::msg::Marker::LINE_LIST;
         marker_.action = visualization_msgs::msg::Marker::ADD;
         marker_.pose.orientation.w = 1.0;
-        marker_.scale.x = 0.05; //I think this means 5 cm thickness for line; may have to adjust
+        marker_.scale.x = 0.12; //I think this means 5 cm thickness for line; may have to adjust
         marker_.color.r = 1.0;
         marker_.color.g = 0.0;
         marker_.color.b = 0.0;
@@ -236,7 +234,7 @@ namespace igvc_bag_processing {
 
 int main(int argc, char** argv) {
   rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<igvc_bag_processing::PinholeGeometryExample>());
+  rclcpp::spin(std::make_shared<igvc_bag_processing::PinholeGeometryNode>());
   rclcpp::shutdown();
   return 0;
 }

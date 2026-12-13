@@ -5,8 +5,9 @@ set(CMAKE_CXX_STANDARD 20)
 find_package(ament_cmake_auto REQUIRED)
 ament_auto_find_build_dependencies()
 
-ament_auto_add_executable(pinhole_geometry_example
-  src/pinhole_geometry_example.cpp
+ament_auto_add_executable(
+  pinhole_geometry_node
+  src/pinhole_geometry_node.cpp
   src/PinholeGeometry.cpp
 )
 
@@ -15,9 +16,6 @@ ament_auto_add_executable(
     src/robot_localization_node.cpp
 )
 
-# ament_auto_add_executable(gps_example
-#   src/gps_example.cpp
-# )
 
 install(
   PROGRAMS
